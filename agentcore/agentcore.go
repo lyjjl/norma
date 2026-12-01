@@ -309,7 +309,26 @@ func NewSession(opts Options) *Session {
 	if !tool.BackgroundTasksDisabled() && !opts.DisableBackgroundTasks {
 		if mgr, err := tool.NewManager(s.sessionID); err == nil {
 			s.tasks = mgr
-			tools = append(tools, tool.NewTaskOutput(), tool.NewTaskStop(), tool.NewTaskList(), tool.NewMonitor())
+			hasOptionTool := func(name string) bool {
+				for _, supplied := range opts.Tools {
+					if supplied.Name() == name {
+						return true
+					}
+				}
+				return false
+			}
+			if !hasOptionTool("TaskOutput") {
+				tools = append(tools, tool.NewTaskOutput())
+			}
+			if !hasOptionTool("TaskStop") {
+				tools = append(tools, tool.NewTaskStop())
+			}
+			if !hasOptionTool("TaskList") {
+				tools = append(tools, tool.NewTaskList())
+			}
+			if !hasOptionTool("Monitor") {
+				tools = append(tools, tool.NewMonitor())
+			}
 		}
 	}
 	s.registry = tool.NewRegistry(tools...)

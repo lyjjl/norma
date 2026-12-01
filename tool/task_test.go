@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -78,6 +81,65 @@ func TestManagerSpawnCompleteNotifies(t *testing.T) {
 	// Drained once; nothing left.
 	if again := m.DrainNotifications(); len(again) != 0 {
 		t.Fatalf("notifications not cleared after drain: %+v", again)
+	}
+}
+
+func TestManagerExternalNotificationDrainOnce(t *testing.T) {
+	m := newTestManager(t)
+	want := Notification{TaskID: "remote-1", Kind: KindBash, Status: TaskCompleted, OutputPath: "/tmp/remote-1", Summary: "remote task finished"}
+	m.EnqueueExternalNotification(want)
+	got := m.DrainNotifications()
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("first drain = %+v, want [%+v]", got, want)
+	}
+	if got := m.DrainNotifications(); len(got) != 0 {
+		t.Fatalf("second drain = %+v, want empty", got)
+	}
+}
+
+func TestManagerExternalNotificationConcurrentDrain(t *testing.T) {
+	m := newTestManager(t)
+	const producers, perProducer = 4, 100
+	var wg sync.WaitGroup
+	done := make(chan struct{})
+	drained := make(chan []Notification, 1)
+	go func() {
+		var notes []Notification
+		for {
+			notes = append(notes, m.DrainNotifications()...)
+			select {
+			case <-done:
+				drained <- append(notes, m.DrainNotifications()...)
+				return
+			default:
+				runtime.Gosched()
+			}
+		}
+	}()
+	for p := range producers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range perProducer {
+				m.EnqueueExternalNotification(Notification{TaskID: strconv.Itoa(p*perProducer + i)})
+			}
+		}()
+	}
+	wg.Wait()
+	close(done)
+	notes := <-drained
+	if len(notes) != producers*perProducer {
+		t.Fatalf("drained %d notifications, want %d", len(notes), producers*perProducer)
+	}
+	seen := make(map[string]bool, len(notes))
+	for _, note := range notes {
+		if seen[note.TaskID] {
+			t.Fatalf("duplicate notification %q", note.TaskID)
+		}
+		seen[note.TaskID] = true
+	}
+	if got := m.DrainNotifications(); len(got) != 0 {
+		t.Fatalf("notifications left after drain: %+v", got)
 	}
 }
 

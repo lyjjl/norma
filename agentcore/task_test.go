@@ -109,3 +109,97 @@ func mustEvents(t *testing.T, s *Session, input string) iter.Seq[harness.Event] 
 		}
 	}
 }
+
+func TestTaskExternalNotificationNextPromptOnce(t *testing.T) {
+	var requests [][]llm.Message
+	callModel := func(_ context.Context, req llm.CompletionRequest) iter.Seq2[llm.StreamEvent, error] {
+		requests = append(requests, append([]llm.Message(nil), req.Messages...))
+		return func(yield func(llm.StreamEvent, error) bool) {
+			for _, event := range textTurn("ack") {
+				if !yield(event, nil) {
+					return
+				}
+			}
+		}
+	}
+	sess := NewSession(Options{Tools: []tool.CoreTool{}, Deps: harness.QueryDeps{CallModel: callModel}})
+	t.Cleanup(func() { _ = sess.Close() })
+	if sess.tasks == nil {
+		t.Fatal("background task manager not created")
+	}
+	for range mustEvents(t, sess, "first") {
+	}
+	note := tool.Notification{TaskID: "remote-1", Kind: tool.KindBash, Status: tool.TaskCompleted, Summary: "remote task finished"}
+	sess.tasks.EnqueueExternalNotification(note)
+	for range mustEvents(t, sess, "second") {
+	}
+	for range mustEvents(t, sess, "third") {
+	}
+	if len(requests) != 3 {
+		t.Fatalf("model calls = %d, want 3", len(requests))
+	}
+	for i, want := range []int{0, 1, 1} {
+		count := 0
+		for _, msg := range requests[i] {
+			count += strings.Count(msg.Text(), "<task-notification>")
+		}
+		if count != want {
+			t.Fatalf("prompt %d has %d notifications, want %d", i+1, count, want)
+		}
+	}
+	second := requests[1]
+	if len(second) < 2 || second[len(second)-2].Text() != note.String() || second[len(second)-1].Text() != "second" {
+		t.Fatalf("notification not immediately before next user prompt: %+v", second)
+	}
+}
+
+func TestTaskHostToolsRemainRegisteredWithManager(t *testing.T) {
+	names := []string{"TaskOutput", "TaskStop", "TaskList", "Monitor"}
+	for _, suppliedName := range names {
+		t.Run(suppliedName, func(t *testing.T) {
+			hostTool := tool.Build(tool.Spec{Name: suppliedName, Description: "host executor", Schema: map[string]any{"type": "object"}})
+			sess := NewSession(Options{Tools: []tool.CoreTool{hostTool}})
+			t.Cleanup(func() { _ = sess.Close() })
+			if sess.tasks == nil {
+				t.Fatal("background task manager not created")
+			}
+			registered, ok := sess.registry.Get(suppliedName)
+			if !ok || registered != hostTool {
+				t.Fatalf("registered %s = %T, want host tool", suppliedName, registered)
+			}
+			want := []string{suppliedName}
+			for _, name := range names {
+				if name != suppliedName {
+					want = append(want, name)
+				}
+			}
+			registeredTools := sess.registry.List()
+			if len(registeredTools) != len(want) {
+				t.Fatalf("registered %d tools, want %d", len(registeredTools), len(want))
+			}
+			for i, name := range want {
+				if registeredTools[i].Name() != name {
+					t.Fatalf("tool %d = %s, want %s", i, registeredTools[i].Name(), name)
+				}
+			}
+		})
+	}
+}
+
+func TestTaskBuiltinsKeepDefaultOrder(t *testing.T) {
+	sess := NewSession(Options{Tools: []tool.CoreTool{}})
+	t.Cleanup(func() { _ = sess.Close() })
+	if sess.tasks == nil {
+		t.Fatal("background task manager not created")
+	}
+	want := []string{"TaskOutput", "TaskStop", "TaskList", "Monitor"}
+	registeredTools := sess.registry.List()
+	if len(registeredTools) != len(want) {
+		t.Fatalf("registered %d tools, want %d", len(registeredTools), len(want))
+	}
+	for i, name := range want {
+		if registeredTools[i].Name() != name {
+			t.Fatalf("tool %d = %s, want %s", i, registeredTools[i].Name(), name)
+		}
+	}
+}
