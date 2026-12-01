@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -202,4 +203,43 @@ func TestTaskBuiltinsKeepDefaultOrder(t *testing.T) {
 			t.Fatalf("tool %d = %s, want %s", i, registeredTools[i].Name(), name)
 		}
 	}
+}
+
+func TestTaskToolRegistrationDoesNotMutateHostBackingSlice(t *testing.T) {
+	host := tool.Build(tool.Spec{Name: "TaskList"})
+	allTools := []tool.CoreTool{
+		host,
+		tool.Build(tool.Spec{Name: "sentinel-1"}),
+		tool.Build(tool.Spec{Name: "sentinel-2"}),
+		tool.Build(tool.Spec{Name: "sentinel-3"}),
+		tool.Build(tool.Spec{Name: "sentinel-4"}),
+	}
+	want := append([]tool.CoreTool(nil), allTools[1:]...)
+	sess := NewSession(Options{Tools: allTools[:1]})
+	t.Cleanup(func() { _ = sess.Close() })
+	for i, sentinel := range want {
+		if allTools[i+1] != sentinel {
+			t.Fatalf("caller tool %d replaced by %s", i+1, allTools[i+1].Name())
+		}
+	}
+}
+
+func TestTaskConcurrentSessionsPreserveHostTools(t *testing.T) {
+	allTools := []tool.CoreTool{
+		tool.Build(tool.Spec{Name: "TaskList"}),
+		tool.Build(tool.Spec{Name: "sentinel-1"}),
+		tool.Build(tool.Spec{Name: "sentinel-2"}),
+		tool.Build(tool.Spec{Name: "sentinel-3"}),
+		tool.Build(tool.Spec{Name: "sentinel-4"}),
+	}
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			sess := NewSession(Options{Tools: allTools[:1]})
+			_ = sess.Close()
+		}()
+	}
+	wg.Wait()
 }

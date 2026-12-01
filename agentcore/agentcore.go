@@ -248,6 +248,8 @@ func NewSession(opts Options) *Session {
 	tools := opts.Tools
 	if tools == nil {
 		tools = tool.DefaultTools()
+	} else {
+		tools = tools[:len(tools):len(tools)]
 	}
 	if opts.PermissionMode == "" {
 		opts.PermissionMode = permission.ModeDefault
@@ -317,18 +319,25 @@ func NewSession(opts Options) *Session {
 				}
 				return false
 			}
+			var missing [4]tool.CoreTool
+			n := 0
 			if !hasOptionTool("TaskOutput") {
-				tools = append(tools, tool.NewTaskOutput())
+				missing[n] = tool.NewTaskOutput()
+				n++
 			}
 			if !hasOptionTool("TaskStop") {
-				tools = append(tools, tool.NewTaskStop())
+				missing[n] = tool.NewTaskStop()
+				n++
 			}
 			if !hasOptionTool("TaskList") {
-				tools = append(tools, tool.NewTaskList())
+				missing[n] = tool.NewTaskList()
+				n++
 			}
 			if !hasOptionTool("Monitor") {
-				tools = append(tools, tool.NewMonitor())
+				missing[n] = tool.NewMonitor()
+				n++
 			}
+			tools = append(tools, missing[:n]...)
 		}
 	}
 	s.registry = tool.NewRegistry(tools...)
